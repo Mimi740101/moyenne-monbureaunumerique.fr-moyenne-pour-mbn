@@ -648,6 +648,9 @@
         // --- Affichage ---
         const panel = document.createElement("div");
         panel.id = "mbn-average-bac";
+        const markerStyle = document.createElement("style");
+        markerStyle.textContent = "#mbn-average-bac summary::-webkit-details-marker{display:none}#mbn-average-bac summary::marker{content:''}";
+        panel.appendChild(markerStyle);
         panel.style.cssText = "max-width:800px;margin:24px 0;padding:12px 16px;border:1px solid #ddd;border-radius:6px;background:#fff;font-family:Arial,sans-serif;font-size:13px;color:#222;";
         const anchor = document.getElementById("mbn-average-chart") || document.getElementById("releve-eleve");
         if (anchor) anchor.insertAdjacentElement("afterend", panel);
@@ -668,8 +671,15 @@
         function makeDetails(key, title, defaultOpen) {
             const details = el("details", "margin-top:10px;");
             details.open = config.open[key] !== undefined ? config.open[key] : defaultOpen;
-            details.addEventListener("toggle", function () { config.open[key] = details.open; saveConfig(); });
-            details.appendChild(el("summary", "cursor:pointer;font-weight:700;", title));
+            // Flèche explicite : la feuille de style de MBN masque le marqueur natif de <summary>.
+            const summary = el("summary", "cursor:pointer;font-weight:700;list-style:none;display:flex;align-items:center;gap:6px;user-select:none;");
+            const arrow = el("span", "display:inline-block;width:12px;color:#009378;font-size:11px;transition:transform .15s;", "▶");
+            summary.appendChild(arrow);
+            summary.appendChild(el("span", null, title));
+            const updateArrow = function () { arrow.style.transform = details.open ? "rotate(90deg)" : "none"; };
+            updateArrow();
+            details.addEventListener("toggle", function () { updateArrow(); config.open[key] = details.open; saveConfig(); });
+            details.appendChild(summary);
             return details;
         }
 
@@ -692,7 +702,7 @@
             const mention = MENTIONS.find(function (entry) { return bacAverage >= entry[0]; })[1];
             const color = bacAverage >= 10 ? "#009378" : bacAverage >= 8 ? "#d98c00" : "#c0392b";
 
-            panel.replaceChildren();
+            panel.replaceChildren(markerStyle);
             panel.appendChild(el("div", "font-weight:700;font-size:15px;margin-bottom:6px;", "Estimation de la moyenne du BAC (voie " + (config.voie === "techno" ? "technologique" : "générale") + ")"));
 
             const result = el("div", "display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;");
