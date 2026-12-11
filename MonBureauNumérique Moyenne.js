@@ -7,7 +7,7 @@
 // @icon           https://cdn.monbureaunumerique.fr/images/favicon.ico
 // @downloadURL    https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
 // @updateURL      https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
-// @version        1.6
+// @version        1.7
 // ==/UserScript==
 
 (function () {
@@ -685,17 +685,23 @@
         }
 
         const PANEL_STYLE = panel.style.cssText;
-        const linkStyle = "background:none;border:none;padding:0;color:#009378;text-decoration:underline;cursor:pointer;font-size:12px;font-family:inherit;";
+        // Case à cocher « Je suis au collège » : masque l'estimation du BAC (choix gardé dans le navigateur).
+        function collegeCheckbox() {
+            const label = el("label", "display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:400;color:#555;cursor:pointer;white-space:nowrap;user-select:none;");
+            const box = el("input", "margin:0;cursor:pointer;accent-color:#009378;");
+            box.type = "checkbox";
+            box.checked = config.college;
+            box.addEventListener("change", function () { config.college = box.checked; saveConfig(); render(); });
+            label.appendChild(box);
+            label.appendChild(el("span", null, "Je suis au collège (masquer l'estimation du BAC)"));
+            return label;
+        }
 
-        // Collège : l'estimation est masquée, il reste juste un lien discret pour la réafficher.
+        // Collège : l'encadré se réduit à la case à cocher, pour pouvoir le réafficher.
         function renderCollege() {
             panel.replaceChildren(markerStyle);
-            panel.style.cssText = "max-width:800px;margin:12px 0;font-family:Arial,sans-serif;font-size:12px;color:#999;";
-            const show = el("button", linkStyle, "Afficher l'estimation de la moyenne du BAC");
-            show.type = "button";
-            show.title = "Masquée car tu as indiqué être au collège";
-            show.addEventListener("click", function () { config.college = false; saveConfig(); render(); });
-            panel.appendChild(show);
+            panel.style.cssText = "max-width:800px;margin:12px 0;font-family:Arial,sans-serif;";
+            panel.appendChild(collegeCheckbox());
         }
 
         function render() {
@@ -720,7 +726,10 @@
             const color = bacAverage >= 10 ? "#009378" : bacAverage >= 8 ? "#d98c00" : "#c0392b";
 
             panel.replaceChildren(markerStyle);
-            panel.appendChild(el("div", "font-weight:700;font-size:15px;margin-bottom:6px;", "Estimation de la moyenne du BAC (voie " + (config.voie === "techno" ? "technologique" : "générale") + ")"));
+            const header = el("div", "display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:6px;");
+            header.appendChild(el("div", "font-weight:700;font-size:15px;", "Estimation de la moyenne du BAC (voie " + (config.voie === "techno" ? "technologique" : "générale") + ")"));
+            header.appendChild(collegeCheckbox());
+            panel.appendChild(header);
 
             const result = el("div", "display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;");
             result.appendChild(el("span", "font-size:28px;font-weight:700;color:" + color + ";", fmt(bacAverage) + " / 20"));
@@ -737,10 +746,6 @@
                 Math.round(realCoef / totalCoef * 100) + " % des coefficients reposent sur tes moyennes de cette année ou sur des notes saisies. " +
                 "Le reste est estimé : saisis tes notes connues ci-dessous pour affiner. " +
                 "Basé sur la période affichée par MBN et les coefficients officiels du bac 2027."));
-            const hide = el("button", linkStyle + "margin-top:4px;", "Je suis au collège : masquer l'estimation du BAC");
-            hide.type = "button";
-            hide.addEventListener("click", function () { config.college = true; saveConfig(); render(); });
-            panel.appendChild(hide);
 
             // Tableau détaillé, avec saisie manuelle.
             const detailBox = makeDetails("detail", "Détail et saisie des notes", false);
