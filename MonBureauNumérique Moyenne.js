@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name           MonBureauNumérique Average
-// @description    Met une ligne Moyenne dans MBN
+// @description    Met une ligne Moyenne dans MBN et estime la moyenne du BAC
 // @match          http*://*.monbureaunumerique.fr/*
 // @run-at         document-idle
 // @author         Mimi740101
 // @icon           https://cdn.monbureaunumerique.fr/images/favicon.ico
 // @downloadURL    https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
 // @updateURL      https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
-// @version        1.4
+// @version        1.5
 // ==/UserScript==
 
 (function () {
@@ -15,6 +15,39 @@
     const hostname = window.location.hostname;
 
     if (hostname.includes("moodle") || hostname.includes("pronote")) return;
+
+    function extractBalanced(text, start) {
+        let depth = 0, inString = false, escaped = false;
+        for (let i = start; i < text.length; i++) {
+            const char = text[i];
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (char === "\\") escaped = true;
+                else if (char === '"') inString = false;
+            } else if (char === '"') inString = true;
+            else if (char === "{") depth++;
+            else if (char === "}" && --depth === 0) return text.slice(start, i + 1);
+        }
+        throw new Error("JSON incomplet");
+    }
+
+    // Données du relevé que MBN place dans un <script> de la page Évaluations.
+    function readReleveData() {
+        const dataPattern = /var jsonArrayreleveEleve\s*=\s*\{"results"/;
+        for (const script of document.scripts) {
+            const text = script.textContent;
+            const match = dataPattern.exec(text);
+            if (!match) continue;
+            return JSON.parse(extractBalanced(text, match.index + match[0].indexOf("{")));
+        }
+        return null;
+    }
+
+    function decodeHtml(html) {
+        const textarea = document.createElement("textarea");
+        textarea.innerHTML = html || "";
+        return textarea.value;
+    }
 
     (function () {
         const noteElements = document.getElementsByClassName("yui-dt-liner bulletin-note bulletin-note-eleve");
@@ -160,6 +193,7 @@
         if (!host) return;
 
         const wrapper = document.createElement("div");
+        wrapper.id = "mbn-average-chart";
         wrapper.style.cssText = "max-width:800px;margin:24px 0;padding:12px 16px;border:1px solid #ddd;border-radius:6px;background:#fff;font-family:Arial,sans-serif;";
         const titleEl = document.createElement("div");
         titleEl.textContent = "Évolution de la moyenne générale";
@@ -175,37 +209,8 @@
         };
 
         try {
-            function extractBalanced(text, start) {
-                let depth = 0, inString = false, escaped = false;
-                for (let i = start; i < text.length; i++) {
-                    const char = text[i];
-                    if (inString) {
-                        if (escaped) escaped = false;
-                        else if (char === "\\") escaped = true;
-                        else if (char === '"') inString = false;
-                    } else if (char === '"') inString = true;
-                    else if (char === "{") depth++;
-                    else if (char === "}" && --depth === 0) return text.slice(start, i + 1);
-                }
-                throw new Error("JSON incomplet");
-            }
-
-            const dataPattern = /var jsonArrayreleveEleve\s*=\s*\{"results"/;
-            let data = null;
-            for (const script of document.scripts) {
-                const text = script.textContent;
-                const match = dataPattern.exec(text);
-                if (!match) continue;
-                data = JSON.parse(extractBalanced(text, match.index + match[0].indexOf("{")));
-                break;
-            }
+            const data = readReleveData();
             if (!data || !data.results) throw new Error("données introuvables dans la page");
-
-            const decodeHtml = function (html) {
-                const textarea = document.createElement("textarea");
-                textarea.innerHTML = html || "";
-                return textarea.value;
-            };
 
             const dayOf = function (note) {
                 let date = null;
@@ -420,5 +425,383 @@
         } catch (error) {
             addNote("Erreur du graphique : " + error.message);
         }
+    })();
+    // ===== Estimation de la moyenne du BAC (voies générale et technologique) =====
+    // Coefficients officiels à partir de la session 2027 (education.gouv.fr) :
+    // contrôle continu 40, épreuves 60, options en supplément (coef 2 par année suivie).
+    // Voie techno : les maths (3+3) remplacent l'enseignement scientifique, philo coef 4, grand oral coef 12.
+    (function () {
+        const STORAGE_KEY = "mbn-average-bac-config";
+        const MENTIONS = [
+            [18, "Très bien avec félicitations du jury"],
+            [16, "Très bien"],
+            [14, "Bien"],
+            [12, "Assez bien"],
+            [10, "Admis sans mention"],
+            [8, "Second groupe (oral de rattrapage)"],
+            [0, "Ajourné"]
+        ];
+
+        // Rôles : une matière MBN par rôle. Les regex servent à deviner la matière automatiquement.
+        const ROLES = [
+            { key: "hg", label: "Histoire-géographie", guess: /HISTOIRE.*GEO|HIST.*GEO/, exclude: /GEOPOL|SC\.?\s*POL|SPE/ },
+            { key: "lva", label: "Langue vivante A", guess: /LV ?1|LVA|LANGUE VIVANTE A/ },
+            { key: "lvb", label: "Langue vivante B", guess: /LV ?2|LVB|LANGUE VIVANTE B/ },
+            { key: "es", label: "Enseignement scientifique", guess: /ENS.*SCIENTIF/ },
+            { key: "eps", label: "EPS", guess: /SPORT|^EPS\b|E\.P\.S/ },
+            { key: "emc", label: "EMC", guess: /MORAL|\bEMC\b/ },
+            { key: "fr", label: "Français", guess: /FRANCAIS/, exclude: /LANGUES|LLCER|LITT\.? ?LANG/ },
+            { key: "maths", label: "Mathématiques", guess: /MATH/, exclude: /EXPERT|COMPL/, shared: true },
+            { key: "philo", label: "Philosophie", guess: /PHILO/, exclude: /HUMANIT|HLP/ },
+            { key: "spe1", label: "Spécialité 1 (gardée en Tle)", spe: 0 },
+            { key: "spe2", label: "Spécialité 2 (gardée en Tle)", spe: 1 },
+            { key: "speAb", label: "Spécialité abandonnée en fin de 1re", spe: 2 },
+            { key: "opt1", label: "Option 1", guess: /EXPERT|COMPLEMENT|DROIT|LATIN|GREC|LCA|EURO|SECTION|THEATRE|CINEMA|MUSIQUE|ARTS PLAST|LV ?3|LVC/, exclude: /SPE/ },
+            { key: "opt2", label: "Option 2" }
+        ];
+        const SPE_GUESS = /SPE|SPECIALITE|PHYSIQUE.?CHIMIE|SCIENCES? (DE LA )?VIE|S\.?V\.?T|SC\.? ?ECO|\bSES\b|GEOPOL|HGGSP|HUMANIT|\bHLP\b|LLCER|LITT\.? ?LANG|LANGUES.*LITT|NUMERIQUE|\bNSI\b|INGENIEUR|BIOLOGIE|EPPCS|^MATHEMATIQUES$|^MATHS?$/;
+
+        const normalize = function (text) {
+            return String(text).normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().trim();
+        };
+        const parseGrade = function (text) {
+            const value = parseFloat(String(text).replace(",", ".").trim());
+            return isNaN(value) || value < 0 || value > 20 ? null : value;
+        };
+        const fmt = function (value, digits) {
+            return value.toFixed(digits === undefined ? 2 : digits).replace(".", ",");
+        };
+
+        // --- Moyennes par matière de la période affichée ---
+        function readSubjectAverages() {
+            const result = {};
+            let data = null;
+            try { data = readReleveData(); } catch (error) { data = null; }
+            if (data && data.results) {
+                data.results.forEach(function (row) {
+                    if (row.ligneMoyennesGenerales) return;
+                    const name = decodeHtml(row.matiere).trim();
+                    let average = parseFloat(String(row.moyenneEleve || "").replace(",", "."));
+                    if (isNaN(average)) {
+                        let sum = 0, max = 0;
+                        (row.notesEleve || []).forEach(function (note) {
+                            if (!note.devoirComptabilisable || note.valeur === null || note.valeur === undefined || !(note.bareme > 0)) return;
+                            const coef = Number(note.coefficient) || 1;
+                            sum += coef * note.valeur;
+                            max += coef * note.bareme;
+                        });
+                        if (max > 0) average = sum / max * 20;
+                    }
+                    if (name && !isNaN(average)) result[name] = average;
+                });
+                return result;
+            }
+            // Repli : lecture du tableau affiché.
+            const names = document.getElementsByClassName("bulletin-matiere-libelle ellipse fw-700");
+            const notes = document.getElementsByClassName("yui-dt-liner bulletin-note bulletin-note-eleve");
+            for (let i = 0; i < notes.length && i < names.length; i++) {
+                if (notes[i].id === "__moyenne__") continue;
+                const value = parseFloat(String(notes[i].innerText).replace(",", "."));
+                const name = String(names[i].innerText).trim();
+                if (name && name !== "MOYENNE" && !isNaN(value) && result[name] === undefined) result[name] = value;
+            }
+            return result;
+        }
+
+        const subjectAverages = readSubjectAverages();
+        const subjectNames = Object.keys(subjectAverages);
+        if (!subjectNames.length) return;
+
+        // --- Réglages sauvegardés dans le navigateur ---
+        function loadConfig() {
+            let config = {};
+            try { config = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (error) { config = {}; }
+            config.classe = ["2nde", "1re", "tle"].indexOf(config.classe) >= 0 ? config.classe : "tle";
+            config.voie = config.voie === "techno" ? "techno" : "generale";
+            config.map = config.map || {};
+            config.optYears = config.optYears || {};
+            config.manual = config.manual || {};
+            config.open = config.open || {};
+            return config;
+        }
+        function saveConfig() {
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch (error) { /* stockage indisponible */ }
+        }
+        const config = loadConfig();
+
+        // Devine la matière MBN de chaque rôle (tant que l'élève n'a rien choisi).
+        function guessMapping() {
+            const used = {};
+            const guessed = {};
+            const speCandidates = subjectNames.filter(function (name) {
+                const n = normalize(name);
+                return SPE_GUESS.test(n) && !/EXPERT|COMPL|ENS.*SCIENTIF/.test(n);
+            });
+            ROLES.forEach(function (role) {
+                if (role.spe !== undefined) {
+                    if (role.key === "speAb" && config.classe === "tle") return;
+                    const name = speCandidates[role.spe];
+                    if (name) { guessed[role.key] = name; used[name] = true; }
+                }
+            });
+            ROLES.forEach(function (role) {
+                if (!role.guess) return;
+                const name = subjectNames.find(function (candidate) {
+                    const n = normalize(candidate);
+                    return (role.shared || !used[candidate]) && role.guess.test(n) && !(role.exclude && role.exclude.test(n));
+                });
+                if (name) { guessed[role.key] = name; used[name] = true; }
+            });
+            // Langues sans "LV1/LV2" dans le nom : anglais en LVA, une autre langue en LVB.
+            const languages = subjectNames.filter(function (name) {
+                return !used[name] && /ANGLAIS|ESPAGNOL|ALLEMAND|ITALIEN|PORTUGAIS|CHINOIS|ARABE|RUSSE|BRETON|OCCITAN/.test(normalize(name));
+            });
+            if (!guessed.lva && languages.length) {
+                const english = languages.find(function (name) { return /ANGLAIS/.test(normalize(name)); }) || languages[0];
+                guessed.lva = english;
+                languages.splice(languages.indexOf(english), 1);
+            }
+            if (!guessed.lvb && languages.length) guessed.lvb = languages[0];
+            return guessed;
+        }
+
+        function subjectFor(roleKey, guessed) {
+            const chosen = config.map[roleKey];
+            if (chosen === "") return null; // "aucune" choisi explicitement
+            const name = chosen !== undefined ? chosen : guessed[roleKey];
+            return name && subjectAverages[name] !== undefined ? name : null;
+        }
+
+        // --- Liste des notes qui composent le bac ---
+        function buildLines(guessed) {
+            const lines = [];
+            const add = function (id, label, coef, group, role, year) {
+                lines.push({ id: id, label: label, coef: coef, group: group, role: role, year: year });
+            };
+            add("hg_1re", "Histoire-géo (1re)", 3, "cc", "hg", "1re");
+            add("hg_tle", "Histoire-géo (Tle)", 3, "cc", "hg", "tle");
+            add("lva_1re", "Langue vivante A (1re)", 3, "cc", "lva", "1re");
+            add("lva_tle", "Langue vivante A (Tle)", 3, "cc", "lva", "tle");
+            add("lvb_1re", "Langue vivante B (1re)", 3, "cc", "lvb", "1re");
+            add("lvb_tle", "Langue vivante B (Tle)", 3, "cc", "lvb", "tle");
+            const techno = config.voie === "techno";
+            if (techno) {
+                add("mathcc_1re", "Mathématiques (1re)", 3, "cc", "maths", "1re");
+                add("mathcc_tle", "Mathématiques (Tle)", 3, "cc", "maths", "tle");
+            } else {
+                add("es_1re", "Enseignement scientifique (1re)", 3, "cc", "es", "1re");
+                add("es_tle", "Enseignement scientifique (Tle)", 3, "cc", "es", "tle");
+            }
+            add("emc_1re", "EMC (1re)", 1, "cc", "emc", "1re");
+            add("emc_tle", "EMC (Tle)", 1, "cc", "emc", "tle");
+            add("eps", "EPS (Tle)", 6, "cc", "eps", "tle");
+            add("speAb", "Spécialité abandonnée (moyenne de 1re)", 8, "cc", "speAb", "1re");
+            add("fr_ecrit", "Français écrit (épreuve anticipée)", 5, "final", "fr", "1re");
+            add("fr_oral", "Français oral (épreuve anticipée)", 5, "final", "fr", "1re");
+            add("maths", "Mathématiques (épreuve anticipée)", 2, "final", "maths", "1re");
+            add("philo", "Philosophie", techno ? 4 : 8, "final", "philo", "tle");
+            add("spe1", "Spécialité 1" + (subjectFor("spe1", guessed) ? " · " + subjectFor("spe1", guessed) : ""), 16, "final", "spe1", "tle");
+            add("spe2", "Spécialité 2" + (subjectFor("spe2", guessed) ? " · " + subjectFor("spe2", guessed) : ""), 16, "final", "spe2", "tle");
+            add("go", "Grand oral", techno ? 12 : 8, "final", null, "tle");
+            ["opt1", "opt2"].forEach(function (key, index) {
+                const name = subjectFor(key, guessed);
+                if (!name) return;
+                const label = "Option " + (index + 1) + " · " + name;
+                if (config.optYears[key] === 2) add(key + "_1re", label + " (1re)", 2, "option", key, "1re");
+                add(key + "_tle", label + " (Tle)", 2, "option", key, "tle");
+            });
+            return lines;
+        }
+
+        // Valeur retenue pour chaque ligne et son origine.
+        function resolve(lines, guessed) {
+            const values = {};
+            const allAverages = subjectNames.map(function (name) { return subjectAverages[name]; });
+            const generalAverage = allAverages.reduce(function (a, b) { return a + b; }, 0) / allAverages.length;
+            lines.forEach(function (line) {
+                const manual = parseGrade(config.manual[line.id]);
+                if (manual !== null) { values[line.id] = { value: manual, source: "Saisie", real: true }; return; }
+                if (line.id === "go") return; // traité après les spécialités
+                const name = line.role ? subjectFor(line.role, guessed) : null;
+                if (name) {
+                    const isCurrentYear = line.year === config.classe;
+                    values[line.id] = {
+                        value: subjectAverages[name],
+                        source: isCurrentYear ? "MBN" : "Estimée (moyenne " + { "2nde": "de 2nde", "1re": "de 1re", tle: "de Tle" }[config.classe] + ")",
+                        real: isCurrentYear
+                    };
+                    return;
+                }
+                values[line.id] = { value: generalAverage, source: "Estimée (moyenne générale)", real: false };
+            });
+            if (!values.go) {
+                const spes = [values.spe1, values.spe2].filter(Boolean);
+                values.go = {
+                    value: spes.reduce(function (sum, item) { return sum + item.value; }, 0) / spes.length,
+                    source: "Estimée (moyenne des spécialités)",
+                    real: false
+                };
+            }
+            return values;
+        }
+
+        // --- Affichage ---
+        const panel = document.createElement("div");
+        panel.id = "mbn-average-bac";
+        panel.style.cssText = "max-width:800px;margin:24px 0;padding:12px 16px;border:1px solid #ddd;border-radius:6px;background:#fff;font-family:Arial,sans-serif;font-size:13px;color:#222;";
+        const anchor = document.getElementById("mbn-average-chart") || document.getElementById("releve-eleve");
+        if (anchor) anchor.insertAdjacentElement("afterend", panel);
+        else {
+            const tableBody = document.getElementsByClassName("yui-dt-data")[0];
+            const table = tableBody && tableBody.closest("table");
+            if (!table) return;
+            table.insertAdjacentElement("afterend", panel);
+        }
+
+        const el = function (tag, style, text) {
+            const element = document.createElement(tag);
+            if (style) element.style.cssText = style;
+            if (text !== undefined) element.textContent = text;
+            return element;
+        };
+
+        function makeDetails(key, title, defaultOpen) {
+            const details = el("details", "margin-top:10px;");
+            details.open = config.open[key] !== undefined ? config.open[key] : defaultOpen;
+            details.addEventListener("toggle", function () { config.open[key] = details.open; saveConfig(); });
+            details.appendChild(el("summary", "cursor:pointer;font-weight:700;", title));
+            return details;
+        }
+
+        function render() {
+            const guessed = guessMapping();
+            const lines = buildLines(guessed);
+            const values = resolve(lines, guessed);
+
+            let total = 0, totalCoef = 0, realCoef = 0;
+            const parts = { cc: [0, 0], final: [0, 0], option: [0, 0] };
+            lines.forEach(function (line) {
+                const item = values[line.id];
+                total += item.value * line.coef;
+                totalCoef += line.coef;
+                parts[line.group][0] += item.value * line.coef;
+                parts[line.group][1] += line.coef;
+                if (item.real) realCoef += line.coef;
+            });
+            const bacAverage = total / totalCoef;
+            const mention = MENTIONS.find(function (entry) { return bacAverage >= entry[0]; })[1];
+            const color = bacAverage >= 10 ? "#009378" : bacAverage >= 8 ? "#d98c00" : "#c0392b";
+
+            panel.replaceChildren();
+            panel.appendChild(el("div", "font-weight:700;font-size:15px;margin-bottom:6px;", "Estimation de la moyenne du BAC (voie " + (config.voie === "techno" ? "technologique" : "générale") + ")"));
+
+            const result = el("div", "display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;");
+            result.appendChild(el("span", "font-size:28px;font-weight:700;color:" + color + ";", fmt(bacAverage) + " / 20"));
+            result.appendChild(el("span", "font-size:14px;font-weight:700;color:" + color + ";", mention));
+            panel.appendChild(result);
+
+            const summary = [
+                "Contrôle continu (40 %) : " + fmt(parts.cc[0] / parts.cc[1]),
+                "Épreuves (60 %) : " + fmt(parts.final[0] / parts.final[1])
+            ];
+            if (parts.option[1]) summary.push("Options : " + fmt(parts.option[0] / parts.option[1]));
+            panel.appendChild(el("div", "margin-top:4px;color:#444;", summary.join("  ·  ")));
+            panel.appendChild(el("div", "font-size:12px;color:#777;margin-top:4px;",
+                Math.round(realCoef / totalCoef * 100) + " % des coefficients reposent sur tes moyennes de cette année ou sur des notes saisies. " +
+                "Le reste est estimé : saisis tes notes connues ci-dessous pour affiner. " +
+                "Basé sur la période affichée par MBN et les coefficients officiels du bac 2027."));
+
+            // Tableau détaillé, avec saisie manuelle.
+            const detailBox = makeDetails("detail", "Détail et saisie des notes", false);
+            const table = el("table", "border-collapse:collapse;width:100%;margin-top:6px;");
+            const head = el("tr", "text-align:left;color:#777;font-size:12px;");
+            ["Épreuve", "Coef", "Note /20", "Origine"].forEach(function (title) {
+                head.appendChild(el("th", "padding:3px 6px;border-bottom:1px solid #ddd;", title));
+            });
+            table.appendChild(head);
+            const groupTitles = { cc: "Contrôle continu", final: "Épreuves terminales et anticipées", option: "Options (en supplément)" };
+            let currentGroup = null;
+            lines.forEach(function (line) {
+                if (line.group !== currentGroup) {
+                    currentGroup = line.group;
+                    const groupRow = el("tr");
+                    const cell = el("td", "padding:8px 6px 3px;font-weight:700;color:#009378;", groupTitles[currentGroup]);
+                    cell.colSpan = 4;
+                    groupRow.appendChild(cell);
+                    table.appendChild(groupRow);
+                }
+                const item = values[line.id];
+                const row = el("tr");
+                row.appendChild(el("td", "padding:3px 6px;border-bottom:1px solid #f0f0f0;", line.label));
+                row.appendChild(el("td", "padding:3px 6px;border-bottom:1px solid #f0f0f0;", String(line.coef)));
+                const inputCell = el("td", "padding:3px 6px;border-bottom:1px solid #f0f0f0;");
+                const input = el("input", "width:60px;padding:2px 4px;border:1px solid #ccc;border-radius:3px;font-size:13px;");
+                input.type = "text";
+                input.inputMode = "decimal";
+                input.placeholder = fmt(item.value);
+                input.title = "Laisse vide pour utiliser la valeur estimée";
+                if (config.manual[line.id] !== undefined) input.value = config.manual[line.id];
+                input.addEventListener("change", function () {
+                    const text = input.value.trim();
+                    if (text === "") delete config.manual[line.id];
+                    else if (parseGrade(text) === null) { input.style.borderColor = "#c0392b"; return; }
+                    else config.manual[line.id] = text;
+                    saveConfig();
+                    render();
+                });
+                inputCell.appendChild(input);
+                row.appendChild(inputCell);
+                row.appendChild(el("td", "padding:3px 6px;border-bottom:1px solid #f0f0f0;color:" + (item.real ? "#222" : "#999") + ";", item.source));
+                table.appendChild(row);
+            });
+            detailBox.appendChild(table);
+            panel.appendChild(detailBox);
+
+            // Réglages : classe et correspondance des matières.
+            const settingsBox = makeDetails("settings", "Réglages (classe, spécialités, options)", false);
+            const grid = el("div", "display:grid;grid-template-columns:max-content 1fr;gap:4px 10px;align-items:center;margin-top:6px;");
+            const addSelect = function (labelText, options, current, onChange) {
+                grid.appendChild(el("label", "color:#444;", labelText));
+                const select = el("select", "padding:2px;font-size:13px;max-width:320px;");
+                options.forEach(function (option) {
+                    const optionEl = el("option", null, option[1]);
+                    optionEl.value = option[0];
+                    if (option[0] === current) optionEl.selected = true;
+                    select.appendChild(optionEl);
+                });
+                select.addEventListener("change", function () { onChange(select.value); saveConfig(); render(); });
+                grid.appendChild(select);
+            };
+            addSelect("Classe cette année", [["2nde", "Seconde"], ["1re", "Première"], ["tle", "Terminale"]], config.classe, function (value) { config.classe = value; });
+            addSelect("Voie", [["generale", "Générale"], ["techno", "Technologique"]], config.voie, function (value) { config.voie = value; });
+            const subjectOptions = [["", "(aucune)"]].concat(subjectNames.map(function (name) { return [name, name]; }));
+            ROLES.forEach(function (role) {
+                if (role.key === "speAb" && config.classe === "tle") return; // plus sur MBN en Tle : à saisir
+                if (role.key === "es" && config.voie === "techno") return;
+                const chosen = config.map[role.key];
+                const current = chosen !== undefined ? chosen : (guessed[role.key] || "");
+                addSelect(role.label, subjectOptions, current, function (value) { config.map[role.key] = value; });
+                if ((role.key === "opt1" || role.key === "opt2") && current) {
+                    addSelect("  suivie en", [["1", "Terminale seulement, ou section euro (coef 2)"], ["2", "1re et Terminale (coef 4)"]],
+                        String(config.optYears[role.key] || 1), function (value) { config.optYears[role.key] = Number(value); });
+                }
+            });
+            settingsBox.appendChild(grid);
+            settingsBox.appendChild(el("div", "font-size:12px;color:#777;margin-top:6px;",
+                "Section européenne : choisis la matière de la section (langue ou DNL) comme option, suivie en Terminale seulement (évaluation spécifique, coef 2). " +
+                "En Seconde, tout est une projection à partir de tes moyennes actuelles. " +
+                "Les réglages et notes saisies restent dans ton navigateur. En Terminale, saisis dans le détail ta moyenne de 1re de la spécialité abandonnée et tes notes du bac de français et de maths."));
+            const reset = el("button", "margin-top:6px;font-size:12px;cursor:pointer;", "Tout réinitialiser");
+            reset.type = "button";
+            reset.addEventListener("click", function () {
+                config.map = {}; config.optYears = {}; config.manual = {};
+                saveConfig();
+                render();
+            });
+            settingsBox.appendChild(reset);
+            panel.appendChild(settingsBox);
+        }
+
+        render();
     })();
 })();

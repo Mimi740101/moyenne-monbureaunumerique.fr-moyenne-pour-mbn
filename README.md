@@ -12,6 +12,16 @@ Un petit script qui ajoute une ligne **Moyenne** dans la page **Évaluations** d
 - Calcule et affiche ta **moyenne générale** directement dans la page *Évaluations* de MBN.
 - Affiche un **graphique de l'évolution de ta moyenne** dans le temps.
 - Passe la souris sur le graphique pour voir les **détails** (infobulle).
+- Affiche une **estimation de ta moyenne du BAC** (voie générale ou technologique) avec les **coefficients officiels** du bac 2027 : contrôle continu (40 %), épreuves (60 %) et options, avec la mention correspondante.
+
+### 🎓 Estimation de la moyenne du BAC
+
+L'encadré *Estimation de la moyenne du BAC* apparaît sous le graphique.
+
+- Il reprend tes moyennes MBN par matière et devine tes spécialités, langues et options. Si une matière est mal reconnue, corrige-la dans **Réglages** (classe, voie, spécialités, option, section européenne).
+- Les notes que MBN ne connaît pas (années précédentes, bac de français, épreuve anticipée de maths, spécialité abandonnée…) sont **estimées** à partir de tes moyennes actuelles. Tu peux saisir les vraies notes dans **Détail et saisie des notes** pour affiner.
+- Coefficients utilisés : histoire-géo, LVA, LVB et enseignement scientifique (maths en voie techno) 3 + 3 ; EPS 6 ; EMC 1 + 1 ; spécialité abandonnée 8 ; français écrit 5 et oral 5 ; épreuve anticipée de maths 2 ; philosophie 8 (4 en techno) ; grand oral 8 (12 en techno) ; 2 spécialités 16 chacune ; options en plus : 2 par année suivie (section européenne : 2).
+- Tes réglages et notes saisies restent dans ton navigateur.
 
 > Le script ne change rien à tes notes : il se contente d'afficher des informations en plus sur la page.
 
