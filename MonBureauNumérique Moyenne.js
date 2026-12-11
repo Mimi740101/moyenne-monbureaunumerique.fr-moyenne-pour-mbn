@@ -7,7 +7,7 @@
 // @icon           https://cdn.monbureaunumerique.fr/images/favicon.ico
 // @downloadURL    https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
 // @updateURL      https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
-// @version        1.5
+// @version        1.6
 // ==/UserScript==
 
 (function () {
@@ -518,6 +518,7 @@
             try { config = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (error) { config = {}; }
             config.classe = ["2nde", "1re", "tle"].indexOf(config.classe) >= 0 ? config.classe : "tle";
             config.voie = config.voie === "techno" ? "techno" : "generale";
+            config.college = config.college === true;
             config.map = config.map || {};
             config.optYears = config.optYears || {};
             config.manual = config.manual || {};
@@ -683,7 +684,23 @@
             return details;
         }
 
+        const PANEL_STYLE = panel.style.cssText;
+        const linkStyle = "background:none;border:none;padding:0;color:#009378;text-decoration:underline;cursor:pointer;font-size:12px;font-family:inherit;";
+
+        // Collège : l'estimation est masquée, il reste juste un lien discret pour la réafficher.
+        function renderCollege() {
+            panel.replaceChildren(markerStyle);
+            panel.style.cssText = "max-width:800px;margin:12px 0;font-family:Arial,sans-serif;font-size:12px;color:#999;";
+            const show = el("button", linkStyle, "Afficher l'estimation de la moyenne du BAC");
+            show.type = "button";
+            show.title = "Masquée car tu as indiqué être au collège";
+            show.addEventListener("click", function () { config.college = false; saveConfig(); render(); });
+            panel.appendChild(show);
+        }
+
         function render() {
+            if (config.college) { renderCollege(); return; }
+            panel.style.cssText = PANEL_STYLE;
             const guessed = guessMapping();
             const lines = buildLines(guessed);
             const values = resolve(lines, guessed);
@@ -720,6 +737,10 @@
                 Math.round(realCoef / totalCoef * 100) + " % des coefficients reposent sur tes moyennes de cette année ou sur des notes saisies. " +
                 "Le reste est estimé : saisis tes notes connues ci-dessous pour affiner. " +
                 "Basé sur la période affichée par MBN et les coefficients officiels du bac 2027."));
+            const hide = el("button", linkStyle + "margin-top:4px;", "Je suis au collège : masquer l'estimation du BAC");
+            hide.type = "button";
+            hide.addEventListener("click", function () { config.college = true; saveConfig(); render(); });
+            panel.appendChild(hide);
 
             // Tableau détaillé, avec saisie manuelle.
             const detailBox = makeDetails("detail", "Détail et saisie des notes", false);
@@ -782,7 +803,11 @@
                 select.addEventListener("change", function () { onChange(select.value); saveConfig(); render(); });
                 grid.appendChild(select);
             };
-            addSelect("Classe cette année", [["2nde", "Seconde"], ["1re", "Première"], ["tle", "Terminale"]], config.classe, function (value) { config.classe = value; });
+            addSelect("Classe cette année", [["college", "Collège (masquer l'estimation du BAC)"], ["2nde", "Seconde"], ["1re", "Première"], ["tle", "Terminale"]],
+                config.college ? "college" : config.classe, function (value) {
+                    if (value === "college") config.college = true;
+                    else { config.college = false; config.classe = value; }
+                });
             addSelect("Voie", [["generale", "Générale"], ["techno", "Technologique"]], config.voie, function (value) { config.voie = value; });
             const subjectOptions = [["", "(aucune)"]].concat(subjectNames.map(function (name) { return [name, name]; }));
             ROLES.forEach(function (role) {
