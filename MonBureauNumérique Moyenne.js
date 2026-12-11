@@ -7,7 +7,7 @@
 // @icon           https://cdn.monbureaunumerique.fr/images/favicon.ico
 // @downloadURL    https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
 // @updateURL      https://github.com/Mimi740101/moyenne-monbureaunumerique.fr-moyenne-pour-mbn/blob/main/MonBureauNum%C3%A9rique%20Moyenne.js
-// @version        1.5
+// @version        1.7
 // ==/UserScript==
 
 (function () {
@@ -518,6 +518,7 @@
             try { config = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (error) { config = {}; }
             config.classe = ["2nde", "1re", "tle"].indexOf(config.classe) >= 0 ? config.classe : "tle";
             config.voie = config.voie === "techno" ? "techno" : "generale";
+            config.college = config.college === true;
             config.map = config.map || {};
             config.optYears = config.optYears || {};
             config.manual = config.manual || {};
@@ -683,7 +684,29 @@
             return details;
         }
 
+        const PANEL_STYLE = panel.style.cssText;
+        // Case à cocher « Je suis au collège » : masque l'estimation du BAC (choix gardé dans le navigateur).
+        function collegeCheckbox() {
+            const label = el("label", "display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:400;color:#555;cursor:pointer;white-space:nowrap;user-select:none;");
+            const box = el("input", "margin:0;cursor:pointer;accent-color:#009378;");
+            box.type = "checkbox";
+            box.checked = config.college;
+            box.addEventListener("change", function () { config.college = box.checked; saveConfig(); render(); });
+            label.appendChild(box);
+            label.appendChild(el("span", null, "Je suis au collège (masquer l'estimation du BAC)"));
+            return label;
+        }
+
+        // Collège : l'encadré se réduit à la case à cocher, pour pouvoir le réafficher.
+        function renderCollege() {
+            panel.replaceChildren(markerStyle);
+            panel.style.cssText = "max-width:800px;margin:12px 0;font-family:Arial,sans-serif;";
+            panel.appendChild(collegeCheckbox());
+        }
+
         function render() {
+            if (config.college) { renderCollege(); return; }
+            panel.style.cssText = PANEL_STYLE;
             const guessed = guessMapping();
             const lines = buildLines(guessed);
             const values = resolve(lines, guessed);
@@ -703,7 +726,10 @@
             const color = bacAverage >= 10 ? "#009378" : bacAverage >= 8 ? "#d98c00" : "#c0392b";
 
             panel.replaceChildren(markerStyle);
-            panel.appendChild(el("div", "font-weight:700;font-size:15px;margin-bottom:6px;", "Estimation de la moyenne du BAC (voie " + (config.voie === "techno" ? "technologique" : "générale") + ")"));
+            const header = el("div", "display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:6px;");
+            header.appendChild(el("div", "font-weight:700;font-size:15px;", "Estimation de la moyenne du BAC (voie " + (config.voie === "techno" ? "technologique" : "générale") + ")"));
+            header.appendChild(collegeCheckbox());
+            panel.appendChild(header);
 
             const result = el("div", "display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;");
             result.appendChild(el("span", "font-size:28px;font-weight:700;color:" + color + ";", fmt(bacAverage) + " / 20"));
@@ -782,7 +808,11 @@
                 select.addEventListener("change", function () { onChange(select.value); saveConfig(); render(); });
                 grid.appendChild(select);
             };
-            addSelect("Classe cette année", [["2nde", "Seconde"], ["1re", "Première"], ["tle", "Terminale"]], config.classe, function (value) { config.classe = value; });
+            addSelect("Classe cette année", [["college", "Collège (masquer l'estimation du BAC)"], ["2nde", "Seconde"], ["1re", "Première"], ["tle", "Terminale"]],
+                config.college ? "college" : config.classe, function (value) {
+                    if (value === "college") config.college = true;
+                    else { config.college = false; config.classe = value; }
+                });
             addSelect("Voie", [["generale", "Générale"], ["techno", "Technologique"]], config.voie, function (value) { config.voie = value; });
             const subjectOptions = [["", "(aucune)"]].concat(subjectNames.map(function (name) { return [name, name]; }));
             ROLES.forEach(function (role) {
